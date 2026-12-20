@@ -1,17 +1,24 @@
-from datetime import datetime
-import logging
 import asyncio
+import logging
 import os
 import signal
 import sys
+from datetime import datetime
+from importlib.metadata import version as package_version
 
 import aiohttp
 from apscheduler import AsyncScheduler
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from asusrouter import AsusRouter, AsusData
-from asusrouter.modules.port_forwarding import PortForwardingRule, AsusPortForwarding
+from asusrouter import AsusRouter
+from asusrouter.modules.aimesh import ARAiMeshSourceUniversal
+from asusrouter.modules.port_forwarding import (
+    ARPortForwardingAction,
+    ARPortForwardingCommand,
+    ARPortForwardingField,
+    ARPortForwardingProtocol,
+)
 
 # --- Configuration ---
 
@@ -36,6 +43,9 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 
+for lib in ("aiohttp", "apscheduler", "asusrouter"):
+    log.info("%s version: %s", lib, package_version(lib))
+
 # --- Core logic to handle the router connection with a reusable session ---
 
 
@@ -56,36 +66,45 @@ async def with_router_session(session, func):
         log.exception(
             f"An error occurred while running task '{func.__name__}'")
     finally:
-        await router.async_disconnect()
+        await router.async_close()
 
 # --- Task-specific async functions ---
 
 
 async def get_aimesh(router: AsusRouter):
     log.info("Starting get_aimesh task...")
-    data = await router.async_get_data(AsusData.AIMESH)
+    data = await router.async_fetch_data(ARAiMeshSourceUniversal)
     log.info("AiMesh info: %s", data)
 
 
 async def set_forwarding(router: AsusRouter):
-    enableforwardingdata = await router.async_set_state(AsusPortForwarding.ON)
+    enableforwardingdata = await router.async_run_action(
+        ARPortForwardingAction(
+            command=ARPortForwardingCommand.STATE,
+            state=True
+        )
+    )
     log.info("Port forwarding set to enabled successfully: %s",
              enableforwardingdata)
 
     log.info("Starting set_forwarding task...")
-    ruleTcp = PortForwardingRule(
-        name="NAS_TCP",
-        protocol="TCP",
-        port_external=443,
-        ip_address=NAS_PRIVATE_IP
+    ruleTcp = {
+        ARPortForwardingField.NAME: "NAS_TCP",
+        ARPortForwardingField.PROTOCOL: ARPortForwardingProtocol.TCP,
+        ARPortForwardingField.EXTERNAL_PORT: "443",
+        ARPortForwardingField.INTERNAL_IP: NAS_PRIVATE_IP
+    }
+    ruleLayer4 = {
+        ARPortForwardingField.NAME: "NAS_Layer4",
+        ARPortForwardingField.PROTOCOL: ARPortForwardingProtocol.BOTH,
+        ARPortForwardingField.EXTERNAL_PORT: "50777",
+        ARPortForwardingField.INTERNAL_IP: NAS_PRIVATE_IP
+    }
+    forwardingdata = await router.async_run_action(
+        ARPortForwardingAction(
+            command=ARPortForwardingCommand.SET, rules=[ruleTcp, ruleLayer4]
+        )
     )
-    ruleLayer4 = PortForwardingRule(
-        name="NAS_Layer4",
-        protocol="BOTH",
-        port_external=50777,
-        ip_address=NAS_PRIVATE_IP
-    )
-    forwardingdata = await router.async_apply_port_forwarding_rules([ruleTcp, ruleLayer4])
     log.info("Port forwarding rules set successfully: %s", forwardingdata)
 
 # --- Scheduler setup ---
